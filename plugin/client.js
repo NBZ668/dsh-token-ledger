@@ -41,35 +41,15 @@ window.__ModuleLoader__.load({
       try { return window.__TOKEN_LEDGER_BOOT__ || null } catch (e) { return null }
     })()
 
-    // 桌面版页面基址是 dsh-app://，没有同源 HTTP。官方静态页的写法：
-    // __DSH_TRANSPORT__.streamBaseUrl 给出 Host 的 HTTP origin，
-    // __DSH_TRANSPORT__.fetch 是带认证的 fetch carrier。
-    const TRANSPORT = (() => {
-      try { return window.__DSH_TRANSPORT__ || null } catch (e) { return null }
-    })()
-
-    const IS_DESKTOP = (() => {
-      try {
-        return TRANSPORT !== null || window.location.protocol === 'dsh-app:'
-      } catch (e) { return false }
-    })()
-
-    // 桌面版（dsh-app 协议）拿不到 Host 数据：不轮询、不转圈，直接提示
-    const DESKTOP_BLOCKED = IS_DESKTOP && !BOOT
-
-    function transportOrigin() {
-      try {
-        if (TRANSPORT && TRANSPORT.streamBaseUrl) return new URL(TRANSPORT.streamBaseUrl).origin
-      } catch (e) { /* 忽略 */ }
-      return window.location.origin
-    }
-
-    /** 统一取快照：浏览器用同源绝对地址，桌面走 carrier（带认证） */
+    /**
+     * 必须用相对路径。
+     * 桌面版页面来源是 `dsh-app://app`，拼成 `http://127.0.0.1:<port>/...` 就是跨源，
+     * Chromium 直接按 CORS 拦掉（Access-Control-Allow-Origin 不存在，拦得毫无余地）。
+     * 相对路径在桌面走 `dsh-app://app/api/...`，由 Electron 主进程的 forwardWebRequest
+     * 转发到 Host 并补上认证 cookie；Web 版相对路径本来就是同源。
+     */
     function requestSnapshot() {
-      const url = transportOrigin() + SNAPSHOT_PATH
-      const init = { cache: 'no-store', credentials: 'include' }
-      if (TRANSPORT && typeof TRANSPORT.fetch === 'function') return TRANSPORT.fetch(url, init)
-      return window.fetch(url, init)
+      return window.fetch(SNAPSHOT_PATH, { cache: 'no-store', credentials: 'include' })
     }
 
     const zh = {
@@ -108,7 +88,7 @@ window.__ModuleLoader__.load({
       loading: '加载中…',
       failed: '连接失败，显示上次数据',
       stale: '打开时的快照，点刷新重取',
-      desktopUnavailable: '桌面版暂不支持实时数据，用 Web GUI 看',
+      refresh: '刷新',
     }
     const en = {
       panel: 'Token ledger',
@@ -146,7 +126,7 @@ window.__ModuleLoader__.load({
       loading: 'Loading…',
       failed: 'Disconnected, showing the last snapshot',
       stale: 'Snapshot from page load; refresh to re-fetch',
-      desktopUnavailable: 'Live data is unavailable in the desktop app; use the Web GUI',
+      refresh: 'Refresh',
     }
 
     /* ── 样式 ─────────────────────────────────────────────── */
@@ -645,7 +625,7 @@ window.__ModuleLoader__.load({
     /* ── 固定页（侧边栏入口，兜底） ───────────────────────── */
 
     function LedgerPanel({ t }) {
-      const { snap, failed, reload } = useSnapshot(!DESKTOP_BLOCKED)
+      const { snap, failed, reload } = useSnapshot()
       const providers = snap && Array.isArray(snap.providers) ? snap.providers : []
       const [selected, setSelected] = useState(null)
       const primary = pickPrimary(providers)
@@ -672,23 +652,27 @@ window.__ModuleLoader__.load({
         ),
         h(ProviderTabs, { providers, currentId: current ? current.provider : null, onSelect: setSelected, t }),
       ),
-      DESKTOP_BLOCKED
-        ? h('div', { style: { ...mutedStyle, padding: '8px 0' } }, t('desktopUnavailable'))
-        : current
-          ? h('div', {
-              style: {
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-                gap: '14px',
-                alignContent: 'start',
-              },
-            }, LedgerCards({ p: current, t, onSaved: reload, providers }))
-          : h('div', { style: mutedStyle }, snap ? t('noData') : t('loading')),
-      h('div', { style: mutedStyle },
-        DESKTOP_BLOCKED
-          ? t('desktopUnavailable')
-          : ((snap ? '更新于 ' + snap.generatedAt + ' · ' : '') + '5 秒刷新'
-            + (failed ? ' · ' + (BOOT ? t('stale') : t('failed')) : ''))),
+      current
+        ? h('div', {
+            style: {
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gap: '14px',
+              alignContent: 'start',
+            },
+          }, LedgerCards({ p: current, t, onSaved: reload, providers }))
+        : h('div', { style: mutedStyle }, snap ? t('noData') : t('loading')),
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        h('span', { style: mutedStyle },
+          (snap ? '更新于 ' + snap.generatedAt : t('loading'))
+          + ' · 5 秒刷新'
+          + (failed ? ' · ' + (BOOT ? t('stale') : t('failed')) : '')),
+        h('button', {
+          type: 'button',
+          style: { ...linkButtonStyle, fontSize: '12px' },
+          onClick: reload,
+        }, t('refresh')),
+      ),
       )
     }
 
@@ -710,7 +694,7 @@ window.__ModuleLoader__.load({
     }
 
     function FloatingLedger({ t }) {
-      const { snap, failed, reload } = useSnapshot(!DESKTOP_BLOCKED)
+      const { snap, failed, reload } = useSnapshot()
       const [collapsed, setCollapsed] = useState(() => {
         try { return window.localStorage.getItem(COLLAPSE_KEY) === '1' } catch (e) { return false }
       })
@@ -828,17 +812,21 @@ window.__ModuleLoader__.load({
           compact: true,
           t,
         }),
-        DESKTOP_BLOCKED
-          ? h('div', { style: mutedStyle }, t('desktopUnavailable'))
-          : current
-            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-                LedgerCards({ p: current, t, onSaved: reload, compact: true, providers }))
-            : h('div', { style: mutedStyle }, snap ? t('noData') : t('loading')),
-        h('div', { style: mutedStyle },
-          DESKTOP_BLOCKED
-            ? t('desktopUnavailable')
-            : ((snap ? '更新于 ' + snap.generatedAt + ' · ' : '') + '5 秒刷新'
-              + (failed ? ' · ' + (BOOT ? t('stale') : t('failed')) : ''))),
+        current
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+              LedgerCards({ p: current, t, onSaved: reload, compact: true, providers }))
+          : h('div', { style: mutedStyle }, snap ? t('noData') : t('loading')),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+          h('span', { style: mutedStyle },
+            (snap ? '更新于 ' + snap.generatedAt : t('loading'))
+            + ' · 5 秒刷新'
+            + (failed ? ' · ' + (BOOT ? t('stale') : t('failed')) : '')),
+          h('button', {
+            type: 'button',
+            style: { ...linkButtonStyle, fontSize: '11px' },
+            onClick: reload,
+          }, t('refresh')),
+        ),
       )
 
       return h('div', {
