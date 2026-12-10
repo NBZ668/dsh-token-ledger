@@ -10,6 +10,11 @@ plugin/lib/
 plugin/pricing.json
 publish-manifest.json
 
+# 凭据（绝不入库）
+.ghtoken
+.npmtoken
+*.token
+
 # 系统与编辑器
 .DS_Store
 Thumbs.db
