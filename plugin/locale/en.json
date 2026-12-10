@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Token ledger",
+    "description": "Floating ledger card at the top right: balance, today's spend (nominal and calibrated), cache hit rate, and the current price window. Draggable, collapsible to a thin strip, with a full page behind the sidebar icon."
+  }
+}

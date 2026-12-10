@@ -1,0 +1,16 @@
+# 依赖
+node_modules/
+*.tgz
+
+# 本地账本数据（含余额与消费记录，绝不入库）
+data/
+
+# 打包临时产物
+plugin/lib/
+plugin/pricing.json
+publish-manifest.json
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+*.log

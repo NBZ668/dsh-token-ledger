@@ -1,0 +1,36 @@
+{
+  "version": 2,
+  "updated": "2026-12-10",
+  "note": "单价单位：元 / 百万 token。按 provider 分本，每个 provider 有自己的忙闲规则。改这个文件即可调整账本口径，不用改代码。",
+  "providers": {
+    "qwen-token-plan-cn": {
+      "peakRule": {
+        "tzOffsetHours": 8,
+        "windows": [
+          { "days": [1, 2, 3, 4, 5, 6, 7], "from": "08:00", "to": "22:00" }
+        ]
+      },
+      "models": {
+        "deepseek-v4.1-flash": {
+          "busy": { "input": 2, "output": 8, "cache": 0.04 },
+          "idle": { "input": 1, "output": 4, "cache": 0.02 }
+        }
+      }
+    },
+    "deepseek-account": {
+      "peakRule": {
+        "tzOffsetHours": 0,
+        "windows": [
+          { "days": [1, 2, 3, 4, 5], "from": "01:00", "to": "04:00" },
+          { "days": [1, 2, 3, 4, 5], "from": "06:00", "to": "10:00" }
+        ]
+      },
+      "models": {
+        "deepseek-v4.1-flash": {
+          "busy": { "input": 2, "output": 8, "cache": 0.04 },
+          "idle": { "input": 1, "output": 4, "cache": 0.02 }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "name": "@nbzr66/dsh-token-ledger",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Local token ledger panel for DSH: balance, daily spend, cache hit rate, current price window, and per-model price editing.",
+  "license": "MIT",
+  "author": "nbzr66",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "token",
+    "ledger",
+    "billing",
+    "deepseek"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NBZ668/dsh-token-ledger.git"
+  },
+  "homepage": "https://github.com/NBZ668/dsh-token-ledger#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "lib",
+    "pricing.json",
+    "README.md"
+  ],
+  "scripts": {
+    "prepack": "node scripts/prepack.cjs",
+    "postpack": "node scripts/postpack.cjs"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}
