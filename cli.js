@@ -25,8 +25,10 @@ const { collectSessionFiles, summarizeByDay, backfill } = require('./lib/history
 const cal = require('./lib/calibrate');
 
 const PRICING_FILE = path.join(__dirname, 'pricing.json');
-const DATA_ROOT = process.env.LEDGER_DATA || path.join(__dirname, 'data');
-const SESSION_ROOT = process.env.DSH_SESSIONS || 'E:/dsh-home/sessions';
+// 数据根与面板共用同一套解析：$DSH_HOME/token-ledger/data（见 lib/snapshot.js）
+const DATA_ROOT = require('./lib/snapshot').dataRoot();
+const SESSION_ROOT = process.env.DSH_SESSIONS
+  || path.join(process.env.DSH_HOME || 'E:/dsh-home', 'sessions');
 const DEFAULT_PROVIDER = process.env.LEDGER_PROVIDER || 'qwen-token-plan-cn';
 
 const ok = (s) => console.log('  \x1b[32m✓\x1b[0m ' + s);

@@ -11,8 +11,12 @@
  * keeps no numbers, so a paused snapshot can never look live.
  */
 
+// 这个 id 必须与 package.json 的 name 完全一致：DSH 前端按包名匹配客户端模块，
+// 对不上就整块不加载（Host 侧照常 apply，但图标和面板全没有）。
+// 改包名时和三处一起改：package.json、这里、cordis.patch.yml。
+// test/name-consistency.test.mjs 会检查。
 window.__ModuleLoader__.load({
-  id: '@local/dsh-token-ledger',
+  id: '@nbzr66/dsh-token-ledger',
   factory(require) {
     const React = require('react')
     const { useCallback, useEffect, useRef, useState } = React

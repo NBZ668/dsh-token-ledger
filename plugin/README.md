@@ -4,6 +4,25 @@ DSH 的本地 token 账本：自动记账、余额扣减、按会话模型归因
 
 Web GUI 和桌面版（Electron）都能用。
 
+## 记账怎么工作
+
+Host 订阅 DSH 的会话事件 feed：
+
+```js
+ctx.on('session/event', (session, event) => { ... })
+```
+
+- 只认 `event.type === 'assistant/message'` 且带 `event.data.usage` 的（`inputTokens` / `outputTokens` / `cacheReadTokens`）
+- provider 和模型从 `event.data.message.source` 取
+- 交给 `lib/calc.js` 的 `recordFromEvent(event, sessionId, pricing)` 按当时忙闲档算钱
+- 写进 `$DSH_HOME/token-ledger/data/<provider>/ledger-YYYY-MM.json`
+- 按 `provider|time|model|in|out|cache` 指纹去重——fork 或重放带来的同一批 usage 只记一次
+- **回调只做纯计算**：算完进队列，落盘由 `setImmediate` 批量做（一个事件循环批次里同一 provider 的记录一次写完），不卡事件回调
+- 价目缓存 60 秒，加模型成功时立刻失效
+- 记账异常全部吞掉，绝不影响会话本身
+
+`session/event` 只在 append 时触发，重启不会重放历史，所以不会重复计费。
+
 ## 面板怎么用
 
 **侧边栏图标** → 完整账本页，顶部可以切换线路（有几本账就列几个），每本显示余额和今日花费。
@@ -111,5 +130,5 @@ npm pack        # prepack 会把 ../lib 和 ../pricing.json 复制进来
 | `plugin/` | 插件本体（index.js 宿主侧、client.js 面板、locale、icon） |
 | `lib/` | 计算库：money / pricing / ledger / calc / calibrate / history / snapshot |
 | `pricing.json` | 价目表（运行时权威副本会打进包） |
-| `data/<provider>/` | 账本数据，按 provider 分本 |
+| `data/<provider>/` | 账本数据，按 provider 分本；实际路径是 `$DSH_HOME/token-ledger/data/`（可用 `TOKEN_LEDGER_DATA` 覆盖） |
 | `cli.js` | 命令行：check / backfill / balance / topup / calibrate / status |

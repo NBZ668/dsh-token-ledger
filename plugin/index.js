@@ -1,14 +1,19 @@
 /**
- * Host half: ledger data routes on the shared `/api` channel.
+ * Host half: live ledger recording + three `/api` routes.
  *
  * Every route registers the FULL path below the channel — `/api/token-ledger/...` —
  * because `assertFetchRoute` measures `route.path` against the `/api` prefix and the
  * dispatch table is keyed by the request's whole pathname. A shorter path registers
  * nothing and every request falls through to the 404.
  *
+ * Nothing in this module may throw at load time: a plugin whose module evaluation
+ * throws is silently unmounted, taking the sidebar icon with it. Library loading
+ * therefore happens lazily inside `apply`, and every subscription is guarded.
+ *
  *  - GET  /api/token-ledger/snapshot  ledger snapshot for the panel
  *  - POST /api/token-ledger/balance   record a balance anchor
  *  - POST /api/token-ledger/price     add one model price to pricing.json
+ *  - session/event                    live recording from assistant messages
  */
 
 import fs from 'node:fs'
@@ -19,24 +24,49 @@ import { createRequire } from 'node:module'
 export const inject = ['connection']
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const require = createRequire(import.meta.url)
+// 不叫 require：某些加载环境会在包裹作用域里注入同名变量，重复声明会让模块直接解析失败
+const nodeRequire = createRequire(import.meta.url)
 
 /**
  * lib 的位置随安装布局变化：
  *  - 开发时仓库根有 lib/，插件在 plugin/ 子目录 → ../lib
  *  - 发布后 lib 打进包根 → ./lib
- * 静态 import 只能写死一个，所以运行时按存在性挑。
+ * 延迟到 apply 里加载，加载失败也不影响模块本身。
  */
-function loadLib(name) {
-  for (const candidate of [path.join(HERE, 'lib', name), path.join(HERE, '..', 'lib', name)]) {
-    if (fs.existsSync(candidate)) return require(candidate)
+let cachedLibs
+function libs() {
+  if (cachedLibs) return cachedLibs
+  const load = (name) => {
+    for (const candidate of [path.join(HERE, 'lib', name), path.join(HERE, '..', 'lib', name)]) {
+      if (fs.existsSync(candidate)) return nodeRequire(candidate)
+    }
+    throw new Error('token-ledger: cannot find lib/' + name)
   }
-  throw new Error('token-ledger: cannot find lib/' + name)
+  cachedLibs = {
+    snapshot: load('snapshot.js'),
+    calibrate: load('calibrate.js'),
+    pricing: load('pricing.js'),
+    ledger: load('ledger.js'),
+    calc: load('calc.js'),
+  }
+  return cachedLibs
 }
 
-const { buildSnapshot, providerDir } = loadLib('snapshot.js')
-const { loadState, saveState, addAnchor } = loadLib('calibrate.js')
-const { validatePricing, BUILTIN_PRICING } = loadLib('pricing.js')
+/** 加载探针：插件挂没挂上，看这个文件最快 */
+function note(message) {
+  try {
+    let dir
+    try {
+      dir = libs().snapshot.dataRoot()
+    } catch (err) {
+      dir = path.join(HERE, '..', 'data')
+    }
+    fs.mkdirSync(dir, { recursive: true })
+    fs.appendFileSync(path.join(dir, 'plugin-load.log'), `[${new Date().toISOString()}] ${message}\n`)
+  } catch (err) {
+    /* 探针不能反过来拖垮插件 */
+  }
+}
 
 // 价目文件：装好后包里有 pricing.json（prepack 从仓库根复制），开发时在上一级
 function resolvePricingFile() {
@@ -82,9 +112,9 @@ function readPricingDocument() {
     const raw = fs.readFileSync(PRICING_FILE, 'utf8')
     const parsed = JSON.parse(raw)
     if (parsed && typeof parsed === 'object' && parsed.providers) return { doc: parsed, fromFile: true }
-    return { doc: structuredClone(BUILTIN_PRICING), fromFile: false }
+    return { doc: structuredClone(libs().pricing.BUILTIN_PRICING), fromFile: false }
   } catch (err) {
-    return { doc: structuredClone(BUILTIN_PRICING), fromFile: false }
+    return { doc: structuredClone(libs().pricing.BUILTIN_PRICING), fromFile: false }
   }
 }
 
@@ -94,17 +124,106 @@ function writePricingDocument(doc) {
   fs.renameSync(tmp, PRICING_FILE)
 }
 
-export function apply(ctx) {
-  // 桌面版页面没有 HTTP origin，/api 的 cookie 认证也不一定带得上。
-  // 兜底：页面生成时把快照注成 global 初值，面板打开就有数，不等网络。
-  ctx.on('webserver/index-inject', (table) => {
-    try {
-      table.push({ kind: 'global', name: '__TOKEN_LEDGER_BOOT__', value: buildSnapshot({ pricingFile: PRICING_FILE }) })
-    } catch (e) {
-      // 账本尚未建好也不该挡住首页
-    }
-  })
+/** 去重指纹：fork / 重放会带来同一批 usage，按内容而不是会话 id 判重 */
+function fingerprintOf(record) {
+  return [record.provider, record.t, record.model, record.in, record.out, record.cache].join('|')
+}
 
+/**
+ * 价目缓存：记账回调里每笔都读一次文件是浪费。
+ * 60 秒 TTL —— 手改 pricing.json 后最多一分钟生效；加模型成功会立刻清掉。
+ */
+let pricingCache = null
+let pricingCachedAt = 0
+const PRICING_TTL_MS = 60_000
+
+function pricingNow() {
+  const now = Date.now()
+  if (pricingCache !== null && now - pricingCachedAt < PRICING_TTL_MS) return pricingCache
+  pricingCache = libs().pricing.loadPricing(PRICING_FILE)
+  pricingCachedAt = now
+  return pricingCache
+}
+
+function registerLiveRecording(ctx) {
+  const { calc, ledger, snapshot } = libs()
+
+  // 回调只做纯计算 + 入队；落盘统一挪到 setImmediate 里批量做
+  const queue = []
+  const seen = new Set()
+  let scheduled = false
+  let firstHit = false
+
+  const flush = () => {
+    scheduled = false
+    const batch = queue.splice(0, queue.length)
+    if (batch.length === 0) return
+
+    // 按 provider + 月份分组，一次写入一个文件
+    const groups = new Map()
+    for (const record of batch) {
+      const key = record.provider + '|' + ledger.monthKey(record.t)
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(record)
+    }
+
+    for (const records of groups.values()) {
+      try {
+        const book = new ledger.Ledger(snapshot.providerDir(records[0].provider))
+        const existing = book.readMonth(ledger.monthKey(records[0].t))
+        const fingerprints = new Set(existing.map(fingerprintOf))
+        const fresh = []
+        for (const record of records) {
+          const fingerprint = fingerprintOf(record)
+          if (fingerprints.has(fingerprint)) continue
+          fingerprints.add(fingerprint)
+          fresh.push(record)
+        }
+        if (fresh.length > 0) book.appendMany(fresh)
+      } catch (err) {
+        note('flush failed: ' + String((err && err.stack) || err))
+      }
+    }
+  }
+
+  const handler = (session, event) => {
+    try {
+      if (!firstHit) {
+        firstHit = true
+        note(`first session/event hit type=${event && event.type}`)
+      }
+      if (!event || event.type !== 'assistant/message') return
+
+      const record = calc.recordFromEvent(event, session && session.id, pricingNow())
+      if (!record || !record.provider) return
+
+      const fingerprint = fingerprintOf(record)
+      if (seen.has(fingerprint)) return
+      seen.add(fingerprint)
+      if (seen.size > 5000) seen.clear()
+
+      queue.push(record)
+      if (!scheduled) {
+        scheduled = true
+        setImmediate(flush)
+      }
+    } catch (err) {
+      note('record failed: ' + String((err && err.stack) || err))
+    }
+  }
+
+  // session/event 是 DSH 的会话事件 feed，官方多个包都用这个写法订阅
+  ctx.effect(() => {
+    try {
+      return ctx.on('session/event', handler)
+    } catch (err) {
+      note('subscribe failed: ' + String((err && err.message) || err))
+      return undefined
+    }
+  }, 'token-ledger: live recording')
+}
+
+function registerRoutes(ctx) {
   ctx.effect(() => {
     const dispose = ctx.connection.fetch.register({
       path: '/api/token-ledger/snapshot',
@@ -112,7 +231,7 @@ export function apply(ctx) {
       requestBody: 'buffered',
       fetch: async (request) => {
         try {
-          const body = JSON.stringify(buildSnapshot({ pricingFile: PRICING_FILE }))
+          const body = JSON.stringify(libs().snapshot.buildSnapshot({ pricingFile: PRICING_FILE }))
           return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers: JSON_HEADERS })
         } catch (err) {
           return json(500, { error: String((err && err.message) || err) })
@@ -128,6 +247,7 @@ export function apply(ctx) {
       methods: ['POST'],
       requestBody: 'buffered',
       fetch: async (request) => {
+        const { snapshot, calibrate } = libs()
         const { body, error } = await readJson(request)
         if (error) return json(400, { error })
 
@@ -137,14 +257,14 @@ export function apply(ctx) {
         if (!Number.isFinite(yuan) || yuan < 0) return json(400, { error: '余额必须是非负数' })
         if (yuan > 1e7) return json(400, { error: '余额超过一千万，多半写错了' })
 
-        const dir = providerDir(provider)
+        const dir = snapshot.providerDir(provider)
         if (!fs.existsSync(dir)) return json(404, { error: '没有这本账：' + provider })
 
         try {
-          const state = loadState(dir)
+          const state = calibrate.loadState(dir)
           state.provider = provider
-          const item = addAnchor(state, Date.now(), Math.round(yuan * 1e9), '面板设置')
-          saveState(dir, state)
+          const item = calibrate.addAnchor(state, Date.now(), Math.round(yuan * 1e9), '面板设置')
+          calibrate.saveState(dir, state)
           return json(200, { ok: true, provider, balanceYuan: item.balanceNano / 1e9 })
         } catch (err) {
           return json(500, { error: String((err && err.message) || err) })
@@ -194,7 +314,7 @@ export function apply(ctx) {
         next.updated = new Date().toISOString().slice(0, 10)
 
         try {
-          validatePricing(next)
+          libs().pricing.validatePricing(next)
         } catch (err) {
           return json(400, { error: '价目校验失败：' + String((err && err.message) || err) })
         }
@@ -205,9 +325,54 @@ export function apply(ctx) {
           return json(500, { error: '写 pricing.json 失败：' + String((err && err.message) || err) })
         }
 
+        // 价目变了，让记账立即用上新价
+        pricingCache = null
+        pricingCachedAt = 0
+
         return json(200, { ok: true, provider, model, price })
       },
     })
     return () => { void dispose() }
   }, 'token-ledger: price route')
+}
+
+export function apply(ctx) {
+  // apply 抛错会让整个插件被静默卸载（侧边栏图标一起消失），所以每一段各自兜底
+  try {
+    note('apply start data=' + libs().snapshot.dataRoot())
+  } catch (err) {
+    note('apply start (dataRoot unavailable: ' + String((err && err.message) || err) + ')')
+  }
+
+  try {
+    registerLiveRecording(ctx)
+  } catch (err) {
+    note('live recording failed: ' + String((err && err.stack) || err))
+  }
+
+  try {
+    registerRoutes(ctx)
+  } catch (err) {
+    note('routes failed: ' + String((err && err.stack) || err))
+  }
+
+  // 桌面版页面没有 HTTP origin，/api 的 cookie 认证也不一定带得上。
+  // 兜底：页面生成时把快照注成 global 初值，面板打开就有数，不等网络。
+  try {
+    ctx.on('webserver/index-inject', (table) => {
+      try {
+        table.push({
+          kind: 'global',
+          name: '__TOKEN_LEDGER_BOOT__',
+          value: libs().snapshot.buildSnapshot({ pricingFile: PRICING_FILE }),
+        })
+      } catch (err) {
+        // 账本尚未建好也不该挡住首页
+      }
+    })
+  } catch (err) {
+    note('index-inject failed: ' + String((err && err.message) || err))
+  }
+
+  note('apply done')
 }
