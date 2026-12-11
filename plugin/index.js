@@ -254,10 +254,6 @@ function registerLiveRecording(ctx) {
 
   const handler = (session, event) => {
     try {
-      if (!firstHit) {
-        firstHit = true
-        note(`first session/event hit type=${event && event.type}`)
-      }
       if (!event || event.type !== 'assistant/message') return
 
       const record = calc.recordFromEvent(event, session && session.id, pricingNow())
