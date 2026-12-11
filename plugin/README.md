@@ -73,6 +73,79 @@ ctx.on('session/event', (session, event) => { ... })
 
 桌面版能通，是因为 `dsh-app://app/*` 除静态资源外都由主进程 `forwardWebRequest` 转发到 Host 并带上认证 cookie，相对路径 `/api/...` 正好走这条路。
 
+## 阿里云余额现查
+
+快照里多带一块 `live`，面板在余额数字下面显示「阿里云实查 ¥xxx」。它查的是阿里云账户的**代金券余额 + 现金余额**，不是按 token 估出来的那个数 —— 两个数并排看，就知道账本估得偏没偏。
+
+### 凭证怎么来（按优先级）
+
+**1. 长期 RAM AccessKey（推荐）**
+
+```
+ALIBABA_CLOUD_ACCESS_KEY_ID
+ALIBABA_CLOUD_ACCESS_KEY_SECRET
+```
+
+进程环境里读不到时，插件会直接查 `HKCU\Environment` —— 所以 `setx` 之后不用重启 DSH 也能生效。
+
+权限只要 `AliyunBSSReadOnlyAccess`（只读账单与卡券）。别给 `AdministratorAccess`，那等于把整个账号交出去。
+
+**2. bailian CLI 的 OAuth 登录态（兜底）**
+
+`%USERPROFILE%\.bailian\oauth\<uuid>.json` 里的 `session.sts`。这条只活几十分钟，实测敲 `bl` 也不会把新票写回文件（它有别的活法，但不落盘），所以只能当备胎。
+
+### 查的是什么
+
+BSS OpenAPI（`business.aliyuncs.com`，RPC 风格 HMAC-SHA1）：
+
+- `QueryCashCoupons`（`EffectiveOrNot=true`，只累加 `Status === "Available"` 的 Balance）
+- `QueryAccountBalance`（现金）
+
+STS 那条会把 `SecurityToken` 当公共参数一起签；AccessKey 不带。
+
+### 失败时
+
+返回 `{ ok: false, code, error, hint, detail }`。`error` 和 `hint` 是给人看的中文，`detail` 是原始报错（鼠标悬停可见）。面板标红，账本退回手输锚点 —— 不会把估算弄断。
+
+常见 code：`no-credentials`（没配）、`no-permission`（Key 没有账单权限）、`expired`（STS 过期）、`bad-key`（Key 抄错了）。
+
+### 可调项
+
+| 环境变量 | 作用 |
+|---|---|
+| `ALIBABA_CLOUD_ACCESS_KEY_ID` / `_SECRET` | 长期 AccessKey，优先使用 |
+| `BAILIAN_CLI` | bl 可执行文件路径（默认找 `%LOCALAPPDATA%\bailian-cli\bin\bl.exe`） |
+| `BAILIAN_OAUTH_DIR` | OAuth 凭据目录（默认 `~/.bailian/oauth`） |
+
+结果缓存 5 分钟，面板每 5 秒拉快照也不会把阿里云接口打爆。余额右边有个 `↻`，点它带 `?force=1` 再拉一次，跳过这层缓存。
+
+## 模型价格自动查
+
+「添加模型」那个框里，模型名是从 DSH 的 `cordis.patch.yml` 读出来的下拉，不给手打；选完模型，价格会自己去官网抓。
+
+**查价顺序 —— 能查到官方就绝不用第三方：**
+
+1. **按 API 来源认厂商**：provider 的 `baseURL` 命中官方域名，就用那家的定价
+2. **按模型名认厂商**：来源认不出来时，看模型名指向哪家
+3. **第三方兜底**：LiteLLM 的社区价格库，带本地缓存（一天最多拉一次）
+4. 都没有 → 明说查不到，价格留空让用户填
+
+### 各家怎么抓
+
+| 来源 | 方式 |
+|---|---|
+| DeepSeek | 官方定价文档页，认「缓存命中 / 缓存未命中 / 输出」×「空闲 / 高峰」六个数 |
+| OpenRouter | `/api/v1/models` 接口，直接带价，USD |
+| 阿里云百炼（含千问平台） | 每个模型一个定价页，地址按模型名拼（点换横杠），取华北2（北京）那一档 |
+| 第三方 | LiteLLM 的 `model_prices_and_context_window.json`，裁剪后落盘缓存 |
+
+「阿里云和千问是一家」这条写进了厂商识别规则里，所以 `maas.qianwenaiapi.com` 这种中转只要域名里带 `qianwen` 就按阿里官方价查；其余中转站一律不查。
+
+### 两个坑
+
+- 百炼的模型页有两种排版：deepseek 系分忙闲两档，qwen 系不分（只有一行价）。解析器两种都认，不分档的模型闲时忙时填同一个值。
+- LiteLLM 里同一个模型有几十家报价、价差能到四十倍，所以**只有候选价完全一致时才敢用**，否则一律判为查不到 —— 宁可让用户手填，也不给一个错价。
+
 ## pricing.json 格式
 
 放在插件目录（发布包里是包根）。改完不用重启，下次快照就生效。

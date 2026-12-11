@@ -48,6 +48,9 @@ function libs() {
     pricing: load('pricing.js'),
     ledger: load('ledger.js'),
     calc: load('calc.js'),
+    aliyun: load('aliyun.js'),
+    balance: load('balance.js'),
+    pricingFetch: load('pricingFetch.js'),
   }
   return cachedLibs
 }
@@ -116,6 +119,69 @@ function readPricingDocument() {
   } catch (err) {
     return { doc: structuredClone(libs().pricing.BUILTIN_PRICING), fromFile: false }
   }
+}
+
+/** 哪个 provider 在价目里声明了 balanceSource —— 显式指定走哪家的余额接口 */
+function balanceSourceOf(providerName) {
+  const { doc } = readPricingDocument()
+  const spec = doc && doc.providers && doc.providers[providerName]
+  if (spec && typeof spec.balanceSource === 'string') return spec.balanceSource
+  return null
+}
+
+/**
+ * 给快照里的每个 provider 挂上 live 余额。
+ * 认不出厂商的（中转站）就不挂 —— 面板上干脆不出现，比挂一行红字干净。
+ */
+/** apply 时记下的上下文，凭据服务要用 */
+let pluginCtx = null
+
+/** 取密钥：先问 DSH 的凭据服务（用户在设置页里配的），拿不到再退回环境变量 */
+async function resolveKey(name) {
+  try {
+    const creds = pluginCtx && typeof pluginCtx.get === 'function' ? pluginCtx.get('credentials') : null
+    if (creds && typeof creds.resolve === 'function') {
+      const hit = await creds.resolve(name)
+      if (hit && hit.value) return hit.value
+    }
+  } catch {
+    /* 凭据服务不可用就走下面的兜底 */
+  }
+  return libs().balance.defaultResolveKey(name)
+}
+
+async function attachLiveBalances(snap, force = false) {
+  const providers = (snap && snap.providers) || []
+
+  // 顺带把每个 provider 可选的模型 id 带上，面板「添加模型」用它做下拉
+  snap.modelCatalog = {}
+  for (const p of providers) {
+    try {
+      snap.modelCatalog[p.provider] = libs().balance.modelsFor(p.provider)
+    } catch {
+      snap.modelCatalog[p.provider] = []
+    }
+  }
+
+  await Promise.all(
+    providers.map(async (p) => {
+      try {
+        const source = balanceSourceOf(p.provider) || p.provider
+        const result = await libs().balance.balanceOf(source, { force, resolveKey })
+        if (!result || result.unresolved) return
+        result.provider = p.provider
+        p.live = result
+      } catch (err) {
+        p.live = {
+          ok: false,
+          provider: p.provider,
+          error: '查余额出错',
+          hint: '详细报错见 detail',
+          detail: String((err && err.message) || err),
+        }
+      }
+    }),
+  )
 }
 
 function writePricingDocument(doc) {
@@ -231,7 +297,19 @@ function registerRoutes(ctx) {
       requestBody: 'buffered',
       fetch: async (request) => {
         try {
-          const body = JSON.stringify(libs().snapshot.buildSnapshot({ pricingFile: PRICING_FILE }))
+          const snap = libs().snapshot.buildSnapshot({ pricingFile: PRICING_FILE })
+          // 顺手补一次阿里云真实余额（券 + 现金）。查不到只标红，不挡快照
+          if (request.method !== 'HEAD') {
+            // ?force=1 绕过余额缓存，用于面板上那个手动刷新的圈圈
+            let force = false
+            try {
+              force = new URL(request.url).searchParams.get('force') === '1'
+            } catch {
+              /* url 解析不了就当不强制 */
+            }
+            await attachLiveBalances(snap, force)
+          }
+          const body = JSON.stringify(snap)
           return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers: JSON_HEADERS })
         } catch (err) {
           return json(500, { error: String((err && err.message) || err) })
@@ -334,9 +412,33 @@ function registerRoutes(ctx) {
     })
     return () => { void dispose() }
   }, 'token-ledger: price route')
+
+  ctx.effect(() => {
+    const dispose = ctx.connection.fetch.register({
+      path: '/api/token-ledger/fetch-price',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        const { body, error } = await readJson(request)
+        if (error) return json(400, { error })
+        const provider = String(body.provider || '').trim()
+        const model = String(body.model || '').trim()
+        if (!provider) return json(400, { error: 'provider 不能为空' })
+        if (!model) return json(400, { error: '模型名不能为空' })
+        try {
+          const result = await libs().pricingFetch.priceFor(provider, model)
+          return json(200, result)
+        } catch (err) {
+          return json(500, { error: String((err && err.message) || err) })
+        }
+      },
+    })
+    return () => { void dispose() }
+  }, 'token-ledger: fetch-price route')
 }
 
 export function apply(ctx) {
+  pluginCtx = ctx
   // apply 抛错会让整个插件被静默卸载（侧边栏图标一起消失），所以每一段各自兜底
   try {
     note('apply start data=' + libs().snapshot.dataRoot())

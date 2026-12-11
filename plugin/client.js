@@ -28,6 +28,7 @@ window.__ModuleLoader__.load({
     const SNAPSHOT_PATH = '/api/token-ledger/snapshot'
     const BALANCE_PATH = '/api/token-ledger/balance'
     const PRICE_PATH = '/api/token-ledger/price'
+    const FETCH_PRICE_PATH = '/api/token-ledger/fetch-price'
     const POLL_MS = 5000
     const COLLAPSE_KEY = 'token-ledger:collapsed'
     const POS_KEY = 'token-ledger:pos'
@@ -48,8 +49,9 @@ window.__ModuleLoader__.load({
      * 相对路径在桌面走 `dsh-app://app/api/...`，由 Electron 主进程的 forwardWebRequest
      * 转发到 Host 并补上认证 cookie；Web 版相对路径本来就是同源。
      */
-    function requestSnapshot() {
-      return window.fetch(SNAPSHOT_PATH, { cache: 'no-store', credentials: 'include' })
+    function requestSnapshot(force = false) {
+      const url = force ? SNAPSHOT_PATH + '?force=1' : SNAPSHOT_PATH
+      return window.fetch(url, { cache: 'no-store', credentials: 'include' })
     }
 
     const zh = {
@@ -58,6 +60,8 @@ window.__ModuleLoader__.load({
       expand: '展开',
       balance: '余额',
       balanceHint: '点一下改余额',
+      liveHint: (name, v) => `${name} 实查 ${v}`,
+      refreshLive: '重新查一次余额',
       daysLeft: (d) => `按今天这个花法 还能用 ${d} 天`,
       todaySpend: '今日花费',
       todayShort: '今日',
@@ -77,6 +81,11 @@ window.__ModuleLoader__.load({
       confirm: '确定',
       cancel: '取消',
       addModel: '+ 添加模型',
+      pickModel: '选一个模型',
+      modelManualHint: '这个线路在 DSH 配置里没有模型列表，只能手输',
+      priceFrom: (day) => `价格来自官网（${day} 抓的），可以手改`,
+      priceLookupFailed: '没查到官网价，自己填吧',
+      priceLooking: '正在问官网…',
       providerLabel: '线路',
       modelLabel: '模型名',
       priceInput: '输入价',
@@ -96,6 +105,8 @@ window.__ModuleLoader__.load({
       expand: 'Expand',
       balance: 'Balance',
       balanceHint: 'Click to change the balance',
+      liveHint: (name, v) => `${name} live ${v}`,
+      refreshLive: 'Query the balance again',
       daysLeft: (d) => `About ${d} days left at today's pace`,
       todaySpend: "Today's spend",
       todayShort: 'Today',
@@ -115,6 +126,11 @@ window.__ModuleLoader__.load({
       confirm: 'OK',
       cancel: 'Cancel',
       addModel: '+ Add model',
+      pickModel: 'Choose a model',
+      modelManualHint: 'No model list in the DSH config for this provider — type it manually',
+      priceFrom: (day) => `Price from the official site (fetched ${day}) — editable`,
+      priceLookupFailed: 'No official price found — fill it in',
+      priceLooking: 'Asking the official site…',
       providerLabel: 'Provider',
       modelLabel: 'Model',
       priceInput: 'Input',
@@ -301,7 +317,21 @@ window.__ModuleLoader__.load({
         }
       }, [reloadKey])
 
-      return { snap, failed, reload }
+      /** 强制重查余额：跳过服务端 5 分钟缓存，用于面板上那个手动刷新的圈圈 */
+      const refreshLive = useCallback(async () => {
+        try {
+          const res = await requestSnapshot(true)
+          if (!res.ok) return false
+          const data = await res.json()
+          setSnap(data)
+          setFailed(false)
+          return true
+        } catch (e) {
+          return false
+        }
+      }, [])
+
+      return { snap, failed, reload, refreshLive }
     }
 
     function pickPrimary(providers) {
@@ -317,15 +347,20 @@ window.__ModuleLoader__.load({
 
     /* ── 卡片 ─────────────────────────────────────────────── */
 
-    function BalanceBlock({ p, t, onSaved, compact }) {
+    function BalanceBlock({ p, t, onSaved, compact, refreshLive }) {
       const [editing, setEditing] = useState(false)
       const [draft, setDraft] = useState('')
       const [saving, setSaving] = useState(false)
+      const [refreshing, setRefreshing] = useState(false)
 
       const open = () => {
         setDraft(p.balanceYuan != null ? String(p.balanceYuan) : '')
         setEditing(true)
       }
+
+      const live = p.live
+      const liveOk = !!(live && live.ok)
+      const liveBad = !!(live && !live.ok)
 
       if (!editing) {
         return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
@@ -335,6 +370,47 @@ window.__ModuleLoader__.load({
             title: t('balanceHint'),
             onClick: open,
           }, p.balanceYuan != null ? fmtMoney(p.balanceYuan) : t('unset')),
+          liveOk
+            ? h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+                h('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } },
+                  t('liveHint')(live.vendorLabel || '账户', live.currency === 'USD' ? '$' + Number(live.totalBalance).toFixed(2) : fmtMoney(live.totalBalance))),
+                refreshLive
+                  ? h('button', {
+                      type: 'button',
+                      title: t('refreshLive'),
+                      style: {
+                        width: '16px',
+                        height: '16px',
+                        padding: 0,
+                        borderRadius: '50%',
+                        border: '1px solid var(--dsw-alias-label-tertiary)',
+                        background: 'transparent',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                        fontSize: '11px',
+                        lineHeight: '13px',
+                        cursor: 'pointer',
+                        opacity: refreshing ? 0.4 : 1,
+                      },
+                      disabled: refreshing,
+                      onClick: async () => {
+                        if (refreshing || !refreshLive) return
+                        setRefreshing(true)
+                        try {
+                          await refreshLive()
+                        } finally {
+                          setRefreshing(false)
+                        }
+                      },
+                    }, '↻')
+                  : null,
+              )
+            : null,
+          liveBad
+            ? h('div', {
+                style: { fontSize: '12px', lineHeight: 1.4, color: 'var(--dsw-alias-state-error-primary, #d33)' },
+                title: live.detail || '',
+              }, (live.error || '查不到余额') + (live.hint ? ' · ' + live.hint : ''))
+            : null,
           p.daysLeft != null
             ? h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-state-success-primary)' } },
                 t('daysLeft')(Math.round(p.daysLeft)))
@@ -404,7 +480,7 @@ window.__ModuleLoader__.load({
     const fieldRowStyle = { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 }
 
     /** 添加模型：校验全在 Host 侧，这里只负责把原话显示出来 */
-    function AddModelForm({ providers, currentProvider, t, onSaved }) {
+    function AddModelForm({ providers, currentProvider, t, onSaved, modelCatalog }) {
       const [open, setOpen] = useState(false)
       const [provider, setProvider] = useState(currentProvider || (providers[0] ? providers[0].provider : ''))
       const [model, setModel] = useState('')
@@ -413,6 +489,10 @@ window.__ModuleLoader__.load({
       const [cache, setCache] = useState('')
       const [saving, setSaving] = useState(false)
       const [error, setError] = useState('')
+      const [lookup, setLookup] = useState(false)
+      const [priceNote, setPriceNote] = useState('')
+
+      const models = (modelCatalog && modelCatalog[provider]) || []
 
       if (!open) {
         return h('button', {
@@ -422,8 +502,36 @@ window.__ModuleLoader__.load({
         }, t('addModel'))
       }
 
+      /** 选了模型就去官网问一次价，问到就填上，问不到只提示不挡路 */
+      const lookupPrice = async (prov, modelId) => {
+        if (!prov || !modelId) return
+        setLookup(true)
+        setPriceNote('')
+        try {
+          const res = await fetch(FETCH_PRICE_PATH, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ provider: prov, model: modelId }),
+          })
+          const data = await res.json().catch(() => ({}))
+          if (res.ok && data.ok) {
+            setInput(String(data.busy.input))
+            setOutput(String(data.busy.output))
+            setCache(String(data.busy.cache))
+            setPriceNote(t('priceFrom')((data.fetchedAt || '').slice(0, 10)))
+          } else {
+            setPriceNote(data.error || t('priceLookupFailed'))
+          }
+        } catch (e) {
+          setPriceNote(t('priceLookupFailed'))
+        } finally {
+          setLookup(false)
+        }
+      }
+
       const submit = async () => {
         if (saving) return
+        if (!model) { setError(t('pickModel')); return }
         setSaving(true)
         setError('')
         try {
@@ -472,25 +580,44 @@ window.__ModuleLoader__.load({
             style: { ...smallInputStyle, padding: '3px 4px' },
             value: provider,
             disabled: saving,
-            onChange: (e) => setProvider(e.target.value),
+            onChange: (e) => { setProvider(e.target.value); setModel('') },
           }, providers.map((p) => h('option', { key: p.provider, value: p.provider }, p.provider))),
         ),
         h('label', { style: fieldRowStyle },
           h('span', { style: { ...labelStyle, fontSize: '11px' } }, t('modelLabel')),
-          h('input', {
-            type: 'text',
-            style: smallInputStyle,
-            value: model,
-            disabled: saving,
-            placeholder: 'qwen3.8-max',
-            onChange: (e) => setModel(e.target.value),
-          }),
+          models.length
+            ? h('select', {
+                style: { ...smallInputStyle, padding: '3px 4px' },
+                value: model,
+                disabled: saving || lookup,
+                onChange: (e) => { setModel(e.target.value); lookupPrice(provider, e.target.value) },
+              },
+                h('option', { value: '' }, t('pickModel')),
+                models.map((id) => h('option', { key: id, value: id }, id)),
+              )
+            : h('input', {
+                type: 'text',
+                style: smallInputStyle,
+                value: model,
+                disabled: saving,
+                placeholder: 'qwen3.8-max',
+                onChange: (e) => setModel(e.target.value),
+              }),
+          models.length
+            ? null
+            : h('span', { style: { ...labelStyle, fontSize: '10px', color: 'var(--dsw-alias-label-tertiary)' } },
+                t('modelManualHint')),
         ),
         h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '4px' } },
           field(t('priceInput'), input, setInput, '2'),
           field(t('priceOutput'), output, setOutput, '8'),
           field(t('priceCache'), cache, setCache, '0.04'),
         ),
+        lookup
+          ? h('div', { style: { ...mutedStyle, fontSize: '10px' } }, t('priceLooking'))
+          : (priceNote
+            ? h('div', { style: { ...mutedStyle, fontSize: '10px', color: 'var(--dsw-alias-link)' } }, priceNote)
+            : null),
         h('div', { style: { ...mutedStyle, fontSize: '10px' } }, t('priceHint')),
         error
           ? h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-state-error-primary, #e5484d)' } }, error)
@@ -511,7 +638,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function LedgerCards({ p, t, onSaved, compact, providers }) {
+    function LedgerCards({ p, t, onSaved, compact, providers, modelCatalog, refreshLive }) {
       const win = p.window
       const badgeText = p.peak === 'busy' && win
         ? `${t('busy')} · ${shortHour(win.from)}-${shortHour(win.to)}`
@@ -534,7 +661,7 @@ window.__ModuleLoader__.load({
       return [
         h('div', { key: 'balance', style: cardStyle },
           h('div', { style: labelStyle }, t('balance')),
-          h(BalanceBlock, { p, t, onSaved, compact }),
+          h(BalanceBlock, { p, t, onSaved, compact, refreshLive }),
         ),
         h('div', { key: 'today', style: cardStyle },
           h('div', { style: rowStyle },
@@ -573,7 +700,7 @@ window.__ModuleLoader__.load({
             cell(t('cache'), price.cache),
           ),
           tail ? h('div', { style: mutedStyle }, tail) : null,
-          h(AddModelForm, { providers, currentProvider: p.provider, t, onSaved }),
+          h(AddModelForm, { providers, currentProvider: p.provider, t, onSaved, modelCatalog }),
         ),
       ]
     }
@@ -625,7 +752,7 @@ window.__ModuleLoader__.load({
     /* ── 固定页（侧边栏入口，兜底） ───────────────────────── */
 
     function LedgerPanel({ t }) {
-      const { snap, failed, reload } = useSnapshot()
+      const { snap, failed, reload, refreshLive } = useSnapshot()
       const providers = snap && Array.isArray(snap.providers) ? snap.providers : []
       const [selected, setSelected] = useState(null)
       const primary = pickPrimary(providers)
@@ -660,7 +787,7 @@ window.__ModuleLoader__.load({
               gap: '14px',
               alignContent: 'start',
             },
-          }, LedgerCards({ p: current, t, onSaved: reload, providers }))
+          }, LedgerCards({ p: current, t, onSaved: reload, providers, modelCatalog: snap && snap.modelCatalog, refreshLive }))
         : h('div', { style: mutedStyle }, snap ? t('noData') : t('loading')),
       h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
         h('span', { style: mutedStyle },
@@ -694,7 +821,7 @@ window.__ModuleLoader__.load({
     }
 
     function FloatingLedger({ t }) {
-      const { snap, failed, reload } = useSnapshot()
+      const { snap, failed, reload, refreshLive } = useSnapshot()
       const [collapsed, setCollapsed] = useState(() => {
         try { return window.localStorage.getItem(COLLAPSE_KEY) === '1' } catch (e) { return false }
       })
@@ -814,7 +941,7 @@ window.__ModuleLoader__.load({
         }),
         current
           ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-              LedgerCards({ p: current, t, onSaved: reload, compact: true, providers }))
+              LedgerCards({ p: current, t, onSaved: reload, compact: true, providers, modelCatalog: snap && snap.modelCatalog, refreshLive }))
           : h('div', { style: mutedStyle }, snap ? t('noData') : t('loading')),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
           h('span', { style: mutedStyle },

@@ -4,6 +4,7 @@
   "note": "单价单位：元 / 百万 token。按 provider 分本，每个 provider 有自己的忙闲规则。改这个文件即可调整账本口径，不用改代码。",
   "providers": {
     "qwen-token-plan-cn": {
+      "balanceSource": "aliyun",
       "peakRule": {
         "tzOffsetHours": 8,
         "windows": [
