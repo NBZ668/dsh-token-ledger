@@ -40,15 +40,30 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-pack-'));
 const stage = path.join(tmp, 'package');
 fs.mkdirSync(stage, { recursive: true });
 
+// 先把仓库根的 lib/ 和 pricing.json 搬进插件目录再打包 ——
+// 少了这一步，包里就没有 lib，装上直接跑不起来（0.3.1 就是这么发坏的）
+try {
+  execFileSync(process.execPath, [path.join(__dirname, 'prepack.cjs')], { stdio: 'inherit' });
+} catch (err) {
+  console.error('prepack 失败，打包中止：' + String((err && err.message) || err));
+  process.exit(1);
+}
+
 let copied = 0;
+const missing = [];
 for (const name of FILES) {
   const src = path.join(PKG_DIR, name);
   if (!fs.existsSync(src)) {
     console.warn(`跳过（不存在）：${name}`);
+    missing.push(name);
     continue;
   }
   fs.cpSync(src, path.join(stage, name), { recursive: true });
   copied++;
+}
+if (missing.length) {
+  console.error('缺东西，打包中止：' + missing.join('、'));
+  process.exit(1);
 }
 console.log(`暂存 ${copied} 项 → ${stage}`);
 

@@ -56,7 +56,7 @@ async function post(route, body) {
 }
 
 console.log('routes:')
-check('三个路由都注册了', routes.length === 3, 'got ' + routes.length)
+check('四个路由都注册了', routes.length === 4, 'got ' + routes.length)
 check('price 路径带 /api', priceRoute && priceRoute.path === '/api/token-ledger/price')
 check('balance 路径带 /api', balanceRoute && balanceRoute.path === '/api/token-ledger/balance')
 check('snapshot 路径带 /api', snapshotRoute && snapshotRoute.path === '/api/token-ledger/snapshot')

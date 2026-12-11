@@ -1,6 +1,6 @@
 {
     "name":  "@nbzr66/dsh-token-ledger",
-    "version":  "0.3.0",
+    "version":  "0.3.2",
     "type":  "module",
     "description":  "Local token ledger panel for DSH: balance, daily spend, cache hit rate, current price window, and per-model price editing.",
     "license":  "MIT",

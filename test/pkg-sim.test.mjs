@@ -44,7 +44,7 @@ const ctx = {
 apply(ctx)
 
 check('包内 import 不断', typeof apply === 'function')
-check('三条路由注册', routes.length === 3, 'got ' + routes.length)
+check('四条路由注册', routes.length === 4, 'got ' + routes.length)
 check('路径都带 /api', routes.every((r) => r.path.startsWith('/api/token-ledger/')))
 
 const snap = routes.find((r) => r.path === '/api/token-ledger/snapshot')
